@@ -5,6 +5,6 @@
 |Todo 단 건 조회|Get|/api/todos/{id}| | 선택된 Todo 정보와 Todo에 있는 모든 Comment 정보 OK코드|
 |Todo 수정|PUT|/api/todos/{id}| { title : 'String', content : 'String', writer : 'String' } | 수정된 Todo 정보와 OK코드|
 |Todo 삭제|DELETE|/api/todos/{id}| |OK코드|
-|Comment 생성|POST|/api/todos/{id}/| { comment : 'String', writer : 'String', password : 'String' } |생성된 Comment정보와 Success코드|
+|Comment 생성|POST|/api/todos/{id}| { comment : 'String', writer : 'String', password : 'String' } |생성된 Comment정보와 Success코드|
 |Comment 수정|PUT|/api/todos/{id}/{comment-id}| { comment : 'String', writer : 'String', password : 'String' }  | 수정된 Comment 정보와 OK 코드|
 |Comment 삭제|DELETE|/api/todos/{id}/{comment-id}| { writer : 'String', password : 'String' }  |OK코드|
