@@ -21,25 +21,33 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 
     @RequestMapping("/todos/{id}")
     @RestController
-    class CommentController(private val commentService : CommentService) {
+    class CommentController(private val commentService: CommentService) {
     
         @PostMapping()
-        fun createComment(@PathVariable id : Long, @RequestBody request : CommentCreateRequest) : ResponseEntity<CommentResponse> {
-            return ResponseEntity.status(HttpStatus.CREATED).body(commentService.createComment(id, request))
+        fun createComment(
+            @PathVariable id: Long,
+            @RequestBody request: CommentCreateRequest,
+            @AuthenticationPrincipal member: MemberDetails?
+        ): ResponseEntity<CommentResponse> {
+            return ResponseEntity.status(HttpStatus.CREATED).body(commentService.createComment(id, request, member))
         }
     
         @PutMapping("/{comment-id}")
-        fun updateComment(@PathVariable id : Long, @PathVariable(name = "comment-id") commentId : Long,
-                          @RequestBody request : CommentUpdateRequest)
-        : ResponseEntity<CommentResponse> {
-            return ResponseEntity.status(HttpStatus.OK).body(commentService.updateComment(id, commentId, request ))
+        fun updateComment(
+            @PathVariable id: Long,
+            @PathVariable(name = "comment-id") commentId: Long,
+            @RequestBody request: CommentUpdateRequest,
+            @AuthenticationPrincipal member: MemberDetails?
+        ): ResponseEntity<CommentResponse> {
+            return ResponseEntity.status(HttpStatus.OK).body(commentService.updateComment(id, commentId, request, member))
         }
     
         @DeleteMapping("/{comment-id}")
-        fun deleteComment(@PathVariable id : Long, @PathVariable(name = "comment-id") commentId : Long,
-                          @RequestBody request : CommentDeleteRequest
-        ) : ResponseEntity<Unit> {
-            return ResponseEntity.status(HttpStatus.OK).body(commentService.deleteComment(id, commentId, request))
+        fun deleteComment(
+            @PathVariable id: Long, @PathVariable(name = "comment-id") commentId: Long,
+            @AuthenticationPrincipal member: MemberDetails?
+        ): ResponseEntity<Unit> {
+            return ResponseEntity.status(HttpStatus.OK).body(commentService.deleteComment(id, commentId, member))
         }
     
     }
@@ -53,69 +61,94 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 
     @Service
     class CommentServiceImpl(
-        private val todoRepository : TodoRepository,
-        private val commentRepository : CommentRepository
-    
+        private val todoRepository: TodoRepository,
+        private val commentRepository: CommentRepository,
+        private val memberRepository: MemberRepository
     ) : CommentService {
     
+        @PreAuthorize("hasRole('USER')")
         @Transactional
-        override fun createComment(id: Long, request: CommentCreateRequest): CommentResponse {
+        override fun createComment(
+            id: Long,
+            request: CommentCreateRequest,
+            memberDetails: MemberDetails?
+        ): CommentResponse {
     
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            memberDetails ?: throw UnAuthorizedException()
     
-            if (request.writer.isEmpty()) throw IllegalArgumentException("Please comment writer")
-            if (request.password.isEmpty()) throw IllegalArgumentException("Password cannot be empty")
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            val member: Member =
+                memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+                    "member",
+                    memberDetails.id
+                )
     
-            val comment : Comment = Comment(
+            val comment: Comment = Comment(
                 comment = request.comment,
-                password = request.password,
-                writer = request.writer
+                memberId = memberDetails.id
             )
     
             todo.addComment(comment)
             commentRepository.save(comment)
     
-            return comment.toResponse()
+            return comment.toResponse(member)
         }
     
+        @PreAuthorize("hasRole('USER')")
         @Transactional
-        override fun updateComment(id: Long,commentId : Long, request: CommentUpdateRequest): CommentResponse {
+        override fun updateComment(
+            id: Long,
+            commentId: Long,
+            request: CommentUpdateRequest,
+            memberDetails: MemberDetails?
+        ): CommentResponse {
     
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
-            val comment : Comment = commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+            memberDetails ?: throw UnAuthorizedException()
     
-            val isCommentBelongTodo : (it : Comment) -> Boolean = {it -> it==comment}
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            val comment: Comment =
+                commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+            val member: Member =
+                memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+                    "member",
+                    memberDetails.id
+                )
     
-            todo.comments.find (isCommentBelongTodo) ?: throw IllegalStateException("Todo doesn't have comment")
+            val isCommentBelongTodo: (it: Comment) -> Boolean = { it -> it == comment }
     
-            if (request.writer != comment.writer) {
-                throw IllegalStateException("Wrong writer")
-            } else if (request.password != comment.password) {
-                throw IllegalStateException("Wrong password")
-            }
+            todo.comments.find(isCommentBelongTodo) ?: throw IllegalStateException("Todo doesn't have comment")
+    
+            if (memberDetails.id != comment.memberId)
+                throw UnAuthorizedException()
     
             comment.comment = request.comment
             commentRepository.save(comment)
-            return comment.toResponse()
+    
+            return comment.toResponse(member)
         }
     
+        @PreAuthorize("hasRole('USER')")
         @Transactional
-        override fun deleteComment(id: Long, commentId : Long, request : CommentDeleteRequest) : Unit{
+        override fun deleteComment(id: Long, commentId: Long, memberDetails: MemberDetails?): Unit {
     
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
-            val comment : Comment = commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+            memberDetails ?: throw UnAuthorizedException()
+    
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            val comment: Comment =
+                commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
     
             todo.comments.find { it == comment } ?: throw IllegalStateException("Todo doesn't have comment")
     
     
-            if (request.writer != comment.writer || request.password != comment.password)
-                throw IllegalStateException("Wrong writer or password")
+            if (memberDetails.id != comment.memberId)
+                throw UnAuthorizedException()
     
             todo.removeComment(comment)
             todoRepository.save(todo)
     
         }
     }
+
 
 </div>
 </details>
@@ -126,27 +159,28 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 
     @Entity
     @Table(name = "comment")
-    class Comment (
+    class Comment(
     
         @Column(name = "comment", nullable = false)
-        var comment : String,
+        var comment: String,
     
-        @Column(name = "writer", nullable = false)
-        var writer : String,
+        @Column(name = "member_id", nullable = false)
+        val memberId: Long,
     
-        @Column(name = "password", nullable = false)
-        var password : String
+        @Column(name = "created_at", nullable = false)
+        val createdAt: LocalDateTime = LocalDateTime.now(),
     ) {
         @Id
         @GeneratedValue(strategy = GenerationType.IDENTITY)
-        var id : Long? = null
+        var id: Long? = null
     }
     
-    fun Comment.toResponse() : CommentResponse {
+    fun Comment.toResponse(member: Member): CommentResponse {
         return CommentResponse(
             id = id!!,
             comment = comment,
-            commentWriter = writer
+            createdAt = createdAt,
+            member = member.toResponse()
         )
     }
 
@@ -157,10 +191,11 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <summary> CommentResponse </summary>
 <div markdown="1">
 
-    data class CommentResponse (
-        val id : Long,
-        val comment : String,
-        val commentWriter : String
+    data class CommentResponse(
+        val id: Long,
+        val comment: String,
+        val createdAt: LocalDateTime,
+        val member: MemberResponse 
     )
 
 </div>
@@ -175,8 +210,12 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <div markdown="1">
 
     @PostMapping()
-    fun createComment(@PathVariable id : Long, @RequestBody request : CommentCreateRequest) : ResponseEntity<CommentResponse> {
-        return ResponseEntity.status(HttpStatus.CREATED).body(commentService.createComment(id, request))
+    fun createComment(
+        @PathVariable id: Long,
+        @RequestBody request: CommentCreateRequest,
+        @AuthenticationPrincipal member: MemberDetails?
+    ): ResponseEntity<CommentResponse> {
+        return ResponseEntity.status(HttpStatus.CREATED).body(commentService.createComment(id, request, member))
     }
 
 </div>
@@ -186,24 +225,32 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <summary> CommentService </summary>
 <div markdown="1">
 
+    @PreAuthorize("hasRole('USER')")
     @Transactional
-    override fun createComment(id: Long, request: CommentCreateRequest): CommentResponse {
+    override fun createComment(
+        id: Long,
+        request: CommentCreateRequest,
+        memberDetails: MemberDetails?
+    ): CommentResponse {
 
-        val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        memberDetails ?: throw UnAuthorizedException()
 
-        if (request.writer.isEmpty()) throw IllegalArgumentException("Please comment writer")
-        if (request.password.isEmpty()) throw IllegalArgumentException("Password cannot be empty")
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        val member: Member =
+            memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+                "member",
+                memberDetails.id
+            )
 
-        val comment : Comment = Comment(
+        val comment: Comment = Comment(
             comment = request.comment,
-            password = request.password,
-            writer = request.writer
+            memberId = memberDetails.id
         )
 
         todo.addComment(comment)
         commentRepository.save(comment)
 
-        return comment.toResponse()
+        return comment.toResponse(member)
     }
 
 </div>
@@ -214,19 +261,14 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <div markdown="1">
 
     data class CommentCreateRequest (
-        val comment : String,
-        val writer : String,
-        val password : String
+        val comment : String
     )
 
 </div>
 </details>
 
 + Todo id를 입력받습니다. --> id에 해당하는 Todo가 없으면 에러 메시지를 반환합니다.
-+ 작성자와 비밀번호가 비어있으면 입력하라고 에러 메시지를 반환합니다.
-+ 문제가 없으면 댓글을 저장하고 CommentResponse를 반환합니다.
-
-
++ 로그인 한 사용자의 정보를 가져와서 댓글을 생성하고 CommentResponse를 반환합니다.
 
 -----------
 
@@ -236,11 +278,14 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <summary> CommentController</summary>
 <div markdown="1">
 
-@PutMapping("/{comment-id}")
-    fun updateComment(@PathVariable id : Long, @PathVariable(name = "comment-id") commentId : Long,
-                      @RequestBody request : CommentUpdateRequest)
-    : ResponseEntity<CommentResponse> {
-        return ResponseEntity.status(HttpStatus.OK).body(commentService.updateComment(id, commentId, request ))
+    @PutMapping("/{comment-id}")
+    fun updateComment(
+        @PathVariable id: Long,
+        @PathVariable(name = "comment-id") commentId: Long,
+        @RequestBody request: CommentUpdateRequest,
+        @AuthenticationPrincipal member: MemberDetails?
+    ): ResponseEntity<CommentResponse> {
+        return ResponseEntity.status(HttpStatus.OK).body(commentService.updateComment(id, commentId, request, member))
     }
 
 </div>
@@ -250,25 +295,37 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <summary> CommentService </summary>
 <div markdown="1">
 
+    @PreAuthorize("hasRole('USER')")
     @Transactional
-    override fun updateComment(id: Long,commentId : Long, request: CommentUpdateRequest): CommentResponse {
+    override fun updateComment(
+        id: Long,
+        commentId: Long,
+        request: CommentUpdateRequest,
+        memberDetails: MemberDetails?
+    ): CommentResponse {
 
-        val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
-        val comment : Comment = commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+        memberDetails ?: throw UnAuthorizedException()
 
-        val isCommentBelongTodo : (it : Comment) -> Boolean = {it -> it==comment}
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        val comment: Comment =
+            commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+        val member: Member =
+            memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+                "member",
+                memberDetails.id
+            )
 
-        todo.comments.find (isCommentBelongTodo) ?: throw IllegalStateException("Todo doesn't have comment")
+        val isCommentBelongTodo: (it: Comment) -> Boolean = { it -> it == comment }
 
-        if (request.writer != comment.writer) {
-            throw IllegalStateException("Wrong writer")
-        } else if (request.password != comment.password) {
-            throw IllegalStateException("Wrong password")
-        }
+        todo.comments.find(isCommentBelongTodo) ?: throw IllegalStateException("Todo doesn't have comment")
+
+        if (memberDetails.id != comment.memberId)
+            throw UnAuthorizedException()
 
         comment.comment = request.comment
         commentRepository.save(comment)
-        return comment.toResponse()
+
+        return comment.toResponse(member)
     }
 
 </div>
@@ -279,9 +336,7 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <div markdown="1">
 
     data class CommentUpdateRequest (
-        val comment : String,
-        val writer : String,
-        val password : String
+        val comment : String
     )
 
 </div>
@@ -289,7 +344,7 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 
 + Todo와 Comment의 id를 받아서 Todo가 존재하는지 Comment가 존재하는지와 Todo안에 Comment가 존재하는지 확인합니다.
 + 만약 3가지가 전부 만족하지 못하면 에러 메시지를 반환합니다.
-+ UpdateRequest에서 작성자, 비밀번호, 내용을 요청 받고 작성자와 비밀번호가 생성할 때와 다르면 에러 메시지를 반환합니다.
++ 로그인 한 사용자가 댓글 작성자와 다르다면 에러 메시지를 반환합니다.
 + 위 과정을 모두 만족하면 댓글 내용을 수정 후 CommentResponse를 반환합니다.
 
 ------------
@@ -301,10 +356,11 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <div markdown="1">
 
     @DeleteMapping("/{comment-id}")
-    fun deleteComment(@PathVariable id : Long, @PathVariable(name = "comment-id") commentId : Long,
-                      @RequestBody request : CommentDeleteRequest
-    ) : ResponseEntity<Unit> {
-        return ResponseEntity.status(HttpStatus.OK).body(commentService.deleteComment(id, commentId, request))
+    fun deleteComment(
+        @PathVariable id: Long, @PathVariable(name = "comment-id") commentId: Long,
+        @AuthenticationPrincipal member: MemberDetails?
+    ): ResponseEntity<Unit> {
+        return ResponseEntity.status(HttpStatus.OK).body(commentService.deleteComment(id, commentId, member))
     }
 
 </div>
@@ -314,17 +370,21 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 <summary> CommentService </summary>
 <div markdown="1">
 
+    @PreAuthorize("hasRole('USER')")
     @Transactional
-    override fun deleteComment(id: Long, commentId : Long, request : CommentDeleteRequest) : Unit{
+    override fun deleteComment(id: Long, commentId: Long, memberDetails: MemberDetails?): Unit {
 
-        val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
-        val comment : Comment = commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
+        memberDetails ?: throw UnAuthorizedException()
+
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        val comment: Comment =
+            commentRepository.findByIdOrNull(commentId) ?: throw ModelNotFoundException("comment", commentId)
 
         todo.comments.find { it == comment } ?: throw IllegalStateException("Todo doesn't have comment")
 
 
-        if (request.writer != comment.writer || request.password != comment.password)
-            throw IllegalStateException("Wrong writer or password")
+        if (memberDetails.id != comment.memberId)
+            throw UnAuthorizedException()
 
         todo.removeComment(comment)
         todoRepository.save(todo)
@@ -334,19 +394,8 @@ Comment에서는 Todo의 댓글 생성, 수정, 삭제를 합니다.
 </div>
 </details>
 
-<details>
-<summary> CommentDeleteRequest </summary>
-<div markdown="1">
-
-    data class CommentDeleteRequest (
-        val writer : String,
-        val password : String
-    )
-</div>
-</details>
-
 + Todo와 Comment id를 받아서 각각 존재하는지 확인 후 Todo 안에 Comment가 있는지 확인합니다.
 + 만약 한 가지라도 만족 하지 못 한다면 에러 메시지를 반환합니다.
-+ 작성자와 비밀번호를 요청 받고 기존에 있던 작성자와 비밀번호가 다르면 삭제를 못하고 에러 메시지를 반환합니다.
++ 로그인 한 사용자가 댓글 작성자와 다르면 에러 메시지를 반환합니다.
 + 모든 과정이 성공하면 댓글을 삭제하고 CommentResponse를 반환합니다.
 
