@@ -21,47 +21,61 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 
     @RequestMapping("/todos")
     @RestController
-    class TodoController (private val todoService : TodoService) {
+    class TodoController(private val todoService: TodoService) {
     
         @PostMapping()
-        fun createTodo(@RequestBody request : TodoCreateRequest) : ResponseEntity<TodoResponse> {
+        fun createTodo(
+            @AuthenticationPrincipal member: MemberDetails?,
+            @RequestBody request: TodoCreateRequest,
+        ): ResponseEntity<TodoResponse> {
+    
             return ResponseEntity.status(HttpStatus.CREATED)
-                .body(todoService.createTodo(request))
+                .body(todoService.createTodo(request, member))
         }
     
         @GetMapping()
-        fun getTodos(@RequestParam(value = "orderByTime") orderByTime : Boolean = true,
-                     @RequestParam(value = "findWriter") writer : String = "" ) : ResponseEntity<List<TodoResponse>> {
+        fun getTodos(
+            @RequestParam(required = false, value = "orderByTime") orderByTime: Boolean = true,
+            @RequestParam(required = false, value = "findMemberId") memberId: Long?
+        ): ResponseEntity<List<TodoResponse>> {
             return ResponseEntity
                 .status(HttpStatus.OK)
-                .body(todoService.getTodos(orderByTime,writer))
+                .body(todoService.getTodos(orderByTime, memberId))
         }
     
         @GetMapping("/{id}")
-        fun getTodo(@PathVariable id : Long) : ResponseEntity<TodoResponse> {
+        fun getTodo(
+            @AuthenticationPrincipal member: MemberDetails?,
+            @PathVariable id: Long
+        ): ResponseEntity<TodoResponse> {
             return ResponseEntity
                 .status(HttpStatus.OK)
                 .body(todoService.getTodoById(id))
         }
     
         @PutMapping("/{id}")
-        fun updateTodo(@PathVariable("id") id : Long, @RequestParam(name = "achievement") achievement : Boolean = false,
-                       @RequestBody request : TodoUpdateRequest)
-        : ResponseEntity<TodoResponse> {
+        fun updateTodo(
+            @AuthenticationPrincipal member: MemberDetails?,
+            @PathVariable("id") id: Long,
+            @RequestParam(name = "achievement") achievement: Boolean = false,
+            @RequestBody request: TodoUpdateRequest
+        ): ResponseEntity<TodoResponse> {
             return ResponseEntity
                 .status(HttpStatus.OK)
-                .body(todoService.updateTodoById(id, request, achievement ))
+                .body(todoService.updateTodoById(id, request, achievement, member))
         }
     
         @DeleteMapping("/{id}")
-        fun deleteCardById(@PathVariable("id") id : Long) : ResponseEntity<Unit> {
+        fun deleteCardById(
+            @AuthenticationPrincipal member: MemberDetails?,
+            @PathVariable("id") id: Long,
+        ): ResponseEntity<Unit> {
             return ResponseEntity
                 .status(HttpStatus.OK)
-                .body(todoService.deleteTodoById(id))
+                .body(todoService.deleteTodoById(id, member))
         }
     
     }
-
 </div>
 </details>
 
@@ -71,36 +85,55 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 
     @Service
     class TodoServiceImpl(
-        private val todoRepository : TodoRepository,
-        private val commentRepository : CommentRepository
+        private val todoRepository: TodoRepository,
+        private val commentRepository: CommentRepository,
+        private val memberRepository: MemberRepository
     ) : TodoService {
     
         @Transactional
-        override fun createTodo(request: TodoCreateRequest): TodoResponse {
+        @PreAuthorize("hasRole('USER')")
+        override fun createTodo(request: TodoCreateRequest, memberDetails: MemberDetails?): TodoResponse {
+            memberDetails ?: throw UnAuthorizedException()
     
-            checkRequest(request.title, request.content, request.writer)
+            val member: Member = memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+                "member",
+                memberDetails.id
+            )
     
-            val todo : Todo = Todo(title = request.title,
+            checkRequest(request.title, request.content)
+    
+            val todo: Todo = Todo(
+                title = request.title,
                 content = request.content,
-                date = request.date,
-                writer = request.writer)
+                memberId = memberDetails.id
+            )
     
             todoRepository.save(todo)
     
-            return todo.toResponse()
+            return todo.toResponse(member = member)
         }
     
-        override fun getTodos(orderByTime : Boolean, writer : String): List<TodoResponse> {
+        @Transactional
+        override fun getTodos(orderByTime: Boolean, memberId: Long?): List<TodoResponse> {
     
-            return if(writer.isNotEmpty()) {
-                when (orderByTime){
-                    true -> todoRepository.findAllByWriterOrderByDateDesc(writer).map { it.toResponse()}
-                    false -> todoRepository.findAllByWriterOrderByDateAsc(writer).map { it.toResponse()}
+            return if (memberId != null) {
+                val member: Member =
+                    memberRepository.findByIdOne(memberId)
+                when (orderByTime) {
+                    true -> todoRepository.findAllByMemberIdOrderByCreatedAtDesc(memberId)
+                        .map { it.toResponse(member = member) }
+    
+                    false -> todoRepository.findAllByMemberIdOrderByCreatedAtAsc(memberId)
+                        .map { it.toResponse(member = member) }
                 }
             } else {
+                val members: List<Member> = memberRepository.findAll()
                 when (orderByTime) {
-                    true -> todoRepository.findAllByOrderByDateDesc().map { it.toResponse() }
-                    false -> todoRepository.findAllByOrderByDateAsc().map { it.toResponse() }
+                    true -> todoRepository.findAllByOrderByCreatedAtDesc()
+                        .map { it.toResponse(member = members.find { item -> item.id == it.memberId }!!) }
+    
+                    false -> todoRepository.findAllByOrderByCreatedAtAsc()
+                        .map { it.toResponse(member = members.find { item -> item.id == it.memberId }!!) }
                 }
             }
     
@@ -108,47 +141,57 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
     
         override fun getTodoById(id: Long): TodoResponse {
     
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id)
-    
-            return todo.toResponse(false)
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            val members: List<Member> = memberRepository.findAll()
+            return todo.toResponseWithComments(members.find { it.id == todo.memberId }!!, members)
     
         }
     
         @Transactional
-        override fun updateTodoById(id: Long, request: TodoUpdateRequest, achievement : Boolean): TodoResponse {
+        @PreAuthorize("hasRole('USER')")
+        override fun updateTodoById(
+            id: Long,
+            request: TodoUpdateRequest,
+            achievement: Boolean,
+            memberDetails: MemberDetails?
+        ): TodoResponse {
     
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id)
+            memberDetails ?: throw UnAuthorizedException()
     
-            if (todo.achievement == true) throw IllegalStateException("Already achievement is true")
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
     
-            if(achievement == true) todo.achievement = true
+            if (memberDetails.id != todo.memberId) throw UnAuthorizedException()
+    
+            if (todo.achievement) throw IllegalStateException("Already achievement is true")
+    
+            if (achievement) todo.achievement = true
             else {
-                if(request.writer != todo.writer) throw IllegalStateException("Writer isn't same")
-                checkRequest(request.title,request.content,"OK")
-    
+                checkRequest(request.title, request.content)
     
                 todo.title = request.title
                 todo.content = request.content
-                todo.writer = request.writer
             }
     
             todoRepository.save(todo)
     
-    
-            return todo.toResponse()
+            return todo.toResponse(memberRepository.findByIdOne(todo.memberId))
         }
     
         @Transactional
-        override fun deleteTodoById(id: Long) {
+        @PreAuthorize("hasRole('USER')")
+        override fun deleteTodoById(id: Long, memberDetails: MemberDetails?) {
     
-            todoRepository.delete(todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id))
+            memberDetails ?: throw UnAuthorizedException()
+    
+            val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+            if (todo.memberId != memberDetails.id) throw UnAuthorizedException()
+            todoRepository.delete(todo)
     
         }
     
-        fun checkRequest(title : String, content : String, writer : String) {
+        fun checkRequest(title: String, content: String) {
             if (title.isEmpty() || title.length > 200) throw IllegalArgumentException("Invalid title that is empty or long")
             if (content.isEmpty() || content.length > 1000) throw IllegalArgumentException("Invalid content that is empty or long")
-            if (writer.isEmpty()) throw IllegalArgumentException("Invalid writer that is empty")
         }
     
     }
@@ -162,31 +205,31 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 
 
     @Entity
-    @Table(name="todo")
-    class Todo (
-        @Column(name="title", nullable = false)
-        var title : String = "",
+    @Table(name = "todo")
+    class Todo(
+        @Column(name = "title", nullable = false)
+        var title: String = "",
     
-        @Column(name = "content" , nullable = false)
-        var content : String = "",
+        @Column(name = "content", nullable = false)
+        var content: String = "",
     
-        @Column(name="date", nullable = false)
-        var date : LocalDateTime = LocalDateTime.now(),
+        @Column(name = "created_at", nullable = false)
+        var createdAt: LocalDateTime = LocalDateTime.now(),
     
-        @Column(name = "writer", nullable = false)
-        var writer : String = "",
+        @Column(name = "member_id", nullable = false)
+        var memberId: Long,
     
         @Column(name = "achievement", nullable = false)
-        var achievement : Boolean = false,
+        var achievement: Boolean = false,
     
         @OneToMany(cascade = [(CascadeType.ALL)], fetch = FetchType.LAZY, orphanRemoval = true)
         @JoinColumn(name = "todo_id", nullable = false)
-        var comments : MutableList<Comment> = mutableListOf()
-    ){
+        var comments: MutableList<Comment> = mutableListOf()
+    ) {
     
         @Id
         @GeneratedValue(strategy = GenerationType.IDENTITY)
-        var id : Long? = null
+        var id: Long? = null
     
         fun addComment(comment: Comment) {
             this.comments.add(comment)
@@ -198,33 +241,28 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
     
     }
     
-    fun Todo.toResponse(isAll : Boolean = true) : TodoResponse {
-        when(isAll) {
-            true -> {
-                return TodoResponse(
-                    id = id!!,
-                    title = title,
-                    content = content,
-                    date = date,
-                    writer = writer,
-                    achievement = achievement
-                )
-            }
-            false -> {
-                return TodoResponse(
-                    id = id!!,
-                    title = title,
-                    content = content,
-                    date = date,
-                    writer = writer,
-                    achievement = achievement,
-                    comments = comments.map{it.toResponse()}.toList()
-                )
-            }
-        }
-    
+    fun Todo.toResponse(member: Member): TodoResponse {
+        return TodoResponse(
+            id = id!!,
+            title = title,
+            content = content,
+            createdAt = createdAt,
+            member = member.toResponse(),
+            achievement = achievement
+        )
     }
-
+    
+    fun Todo.toResponseWithComments(member: Member, members: List<Member>): TodoResponse {
+        return TodoResponse(
+            id = id!!,
+            title = title,
+            content = content,
+            createdAt = createdAt,
+            member = member.toResponse(),
+            achievement = achievement,
+            comments = comments.map { it.toResponse(members.find { item -> it.memberId == item.id }!!) }.toList()
+        )
+    }
 
 </div>
 </details>
@@ -234,15 +272,15 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoResponse </summary>
 <div markdown="1">
 
-    data class TodoResponse (
-        val id : Long,
-        val title : String,
-        val content : String,
+    data class TodoResponse(
+        val id: Long,
+        val title: String,
+        val content: String,
         @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd HH:mm:ss", timezone = "Asia/Seoul")
-        val date : LocalDateTime,
-        val writer : String,
-        val achievement : Boolean = false,
-        val comments : List<CommentResponse> = listOf()
+        val createdAt: LocalDateTime,
+        val member: MemberResponse,
+        val achievement: Boolean = false,
+        val comments: List<CommentResponse> = listOf()
     )
 
 </div>
@@ -260,16 +298,14 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoController </summary>
 <div markdown="1">
 
-    @RequestMapping("/todos")
-    @RestController
-    class TodoController (private val todoService : TodoService) {
-    
-        @PostMapping()
-        fun createTodo(@RequestBody request : TodoCreateRequest) : ResponseEntity<TodoResponse> {
-            return ResponseEntity.status(HttpStatus.CREATED)
-                .body(todoService.createTodo(request))
-        }
-        
+    @PostMapping()
+    fun createTodo(
+        @AuthenticationPrincipal member: MemberDetails?,
+        @RequestBody request: TodoCreateRequest,
+    ): ResponseEntity<TodoResponse> {
+
+        return ResponseEntity.status(HttpStatus.CREATED)
+            .body(todoService.createTodo(request, member))
     }
 
 </div>
@@ -279,12 +315,9 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoCreateRequest </summary>
 <div markdown="1">
 
-    data class TodoCreateRequest (
-        val title : String,
-        val content : String,
-        @DateTimeFormat(pattern = "yyyy-MM-ddHH:mm:ss")
-        val date : LocalDateTime = LocalDateTime.now(),
-        val writer : String
+    data class TodoCreateRequest(
+        val title: String,
+        val content: String
     )
 
 </div>
@@ -294,39 +327,34 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoService </summary>
 <div markdown="1">
 
-    @Service
-    class TodoServiceImpl(
-        private val todoRepository : TodoRepository,
-        private val commentRepository : CommentRepository
-    ) : TodoService {
+    @Transactional
+    @PreAuthorize("hasRole('USER')")
+    override fun createTodo(request: TodoCreateRequest, memberDetails: MemberDetails?): TodoResponse {
+        memberDetails ?: throw UnAuthorizedException()
 
-        @Transactional
-        override fun createTodo(request: TodoCreateRequest): TodoResponse {
+        val member: Member = memberRepository.findByIdOrNull(memberDetails.id) ?: throw ModelNotFoundException(
+            "member",
+            memberDetails.id
+        )
 
-            checkRequest(request.title, request.content, request.writer)
+        checkRequest(request.title, request.content)
 
-            val todo : Todo = Todo(title = request.title,
-                content = request.content,
-                date = request.date,
-                writer = request.writer)
+        val todo: Todo = Todo(
+            title = request.title,
+            content = request.content,
+            memberId = memberDetails.id
+        )
 
-            todoRepository.save(todo)
+        todoRepository.save(todo)
 
-            return todo.toResponse()
-        }
-
-        fun checkRequest(title : String, content : String, writer : String) {
-            if (title.isEmpty() || title.length > 200) throw IllegalArgumentException("Invalid title that is empty or long")
-            if (content.isEmpty() || content.length > 1000) throw IllegalArgumentException("Invalid content that is empty or long")
-            if (writer.isEmpty()) throw IllegalArgumentException("Invalid writer that is empty")
-        }
+        return todo.toResponse(member = member)
     }
 
 </div>
 </details>
 
-+ Controller에서는 TodoCreateRequest를 통해서 제목, 내용, 작성자, 날짜를 요청받습니다.
-+ Service에서 생성요청DTO를 검사해서 제목, 내용, 작성자가 올바른 값인지 검사한 후 문제 없으면 DB에 저장합니다.
++ Controller에서는 TodoCreateRequest를 통해서 제목, 내용을 요청받습니다.
++ Service에서 로그인 한 사용자가 정상인지 확인 후 제목, 내용이 올바른 값인지 검사 후 문제가 없으면 DB에 저장합니다.
 + 저장이 완료 되면 TodoResponse를 반환합니다.
 
 -----------------------
@@ -337,26 +365,26 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoController </summary>
 <div markdown="1">
 
-    @RequestMapping("/todos")
-    @RestController
-    class TodoController (private val todoService : TodoService) {
-            
-        @GetMapping()
-        fun getTodos(@RequestParam(value = "orderByTime") orderByTime : Boolean = true,
-                     @RequestParam(value = "findWriter") writer : String = "" ) : ResponseEntity<List<TodoResponse>> {
-            return ResponseEntity
-                .status(HttpStatus.OK)
-                .body(todoService.getTodos(orderByTime,writer))
-        }
-    
-        @GetMapping("/{id}")
-        fun getTodo(@PathVariable id : Long) : ResponseEntity<TodoResponse> {
-            return ResponseEntity
-                .status(HttpStatus.OK)
-                .body(todoService.getTodoById(id))
-        }    
-    
+    @GetMapping()
+    fun getTodos(
+        @RequestParam(required = false, value = "orderByTime") orderByTime: Boolean = true,
+        @RequestParam(required = false, value = "findMemberId") memberId: Long?
+    ): ResponseEntity<List<TodoResponse>> {
+        return ResponseEntity
+            .status(HttpStatus.OK)
+            .body(todoService.getTodos(orderByTime, memberId))
     }
+    
+    @GetMapping("/{id}")
+    fun getTodo(
+        @AuthenticationPrincipal member: MemberDetails?,
+        @PathVariable id: Long
+    ): ResponseEntity<TodoResponse> {
+        return ResponseEntity
+            .status(HttpStatus.OK)
+            .body(todoService.getTodoById(id))
+    }
+
 
 </div>
 </details>
@@ -365,36 +393,38 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoService </summary>
 <div markdown="1">
 
-    @Service
-    class TodoServiceImpl(
-        private val todoRepository : TodoRepository,
-        private val commentRepository : CommentRepository
-    ) : TodoService {
-    
-        override fun getTodos(orderByTime : Boolean, writer : String): List<TodoResponse> {
-    
-            return if(writer.isNotEmpty()) {
-                when (orderByTime){
-                    true -> todoRepository.findAllByWriterOrderByDateDesc(writer).map { it.toResponse()}
-                    false -> todoRepository.findAllByWriterOrderByDateAsc(writer).map { it.toResponse()}
-                }
-            } else {
-                when (orderByTime) {
-                    true -> todoRepository.findAllByOrderByDateDesc().map { it.toResponse() }
-                    false -> todoRepository.findAllByOrderByDateAsc().map { it.toResponse() }
-                }
+    @Transactional
+    override fun getTodos(orderByTime: Boolean, memberId: Long?): List<TodoResponse> {
+
+        return if (memberId != null) {
+            val member: Member =
+                memberRepository.findByIdOne(memberId)
+            when (orderByTime) {
+                true -> todoRepository.findAllByMemberIdOrderByCreatedAtDesc(memberId)
+                    .map { it.toResponse(member = member) }
+
+                false -> todoRepository.findAllByMemberIdOrderByCreatedAtAsc(memberId)
+                    .map { it.toResponse(member = member) }
             }
-    
+        } else {
+            val members: List<Member> = memberRepository.findAll()
+            when (orderByTime) {
+                true -> todoRepository.findAllByOrderByCreatedAtDesc()
+                    .map { it.toResponse(member = members.find { item -> item.id == it.memberId }!!) }
+
+                false -> todoRepository.findAllByOrderByCreatedAtAsc()
+                    .map { it.toResponse(member = members.find { item -> item.id == it.memberId }!!) }
+            }
         }
-    
-        override fun getTodoById(id: Long): TodoResponse {
-    
-            val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id)
-    
-            return todo.toResponse(false)
-    
-        }
-    
+
+    }
+
+    override fun getTodoById(id: Long): TodoResponse {
+
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        val members: List<Member> = memberRepository.findAll()
+        return todo.toResponseWithComments(members.find { it.id == todo.memberId }!!, members)
+
     }
 
 </div>
@@ -421,19 +451,16 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoController </summary>
 <div markdown="1">
 
-    @RequestMapping("/todos")
-    @RestController
-    class TodoController (private val todoService : TodoService) {
-    
-        @PutMapping("/{id}")
-        fun updateTodo(@PathVariable("id") id : Long, @RequestParam(name = "achievement") achievement : Boolean = false,
-                       @RequestBody request : TodoUpdateRequest)
-        : ResponseEntity<TodoResponse> {
-            return ResponseEntity
-                .status(HttpStatus.OK)
-                .body(todoService.updateTodoById(id, request, achievement ))
-        }
-            
+    @PutMapping("/{id}")
+    fun updateTodo(
+        @AuthenticationPrincipal member: MemberDetails?,
+        @PathVariable("id") id: Long,
+        @RequestParam(name = "achievement") achievement: Boolean = false,
+        @RequestBody request: TodoUpdateRequest
+    ): ResponseEntity<TodoResponse> {
+        return ResponseEntity
+            .status(HttpStatus.OK)
+            .body(todoService.updateTodoById(id, request, achievement, member))
     }
 
 </div>
@@ -445,8 +472,7 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 
     data class TodoUpdateRequest (
         val title : String,
-        val content : String,
-        val writer : String
+        val content : String
     )
 
 </div>
@@ -457,54 +483,48 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoService </summary>
 <div markdown="1">
 
-    @Service
-    class TodoServiceImpl(
-     private val todoRepository : TodoRepository,
-     private val commentRepository : CommentRepository
-    ) : TodoService {
-    
-     @Transactional
-     override fun updateTodoById(id: Long, request: TodoUpdateRequest, achievement : Boolean): TodoResponse {
-    
-         val todo : Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id)
-    
-         if (todo.achievement == true) throw IllegalStateException("Already achievement is true")
-    
-         if(achievement == true) todo.achievement = true
-         else {
-             if(request.writer != todo.writer) throw IllegalStateException("Writer isn't same")
-             checkRequest(request.title,request.content,"OK")
-    
-    
-             todo.title = request.title
-             todo.content = request.content
-             todo.writer = request.writer
-         }
-    
-         todoRepository.save(todo)
-    
-    
-         return todo.toResponse()
-     }
-    
-     fun checkRequest(title : String, content : String, writer : String) {
-         if (title.isEmpty() || title.length > 200) throw IllegalArgumentException("Invalid title that is empty or long")
-         if (content.isEmpty() || content.length > 1000) throw IllegalArgumentException("Invalid content that is empty or long")
-         if (writer.isEmpty()) throw IllegalArgumentException("Invalid writer that is empty")
-     }
-    
+    @Transactional
+    @PreAuthorize("hasRole('USER')")
+    override fun updateTodoById(
+        id: Long,
+        request: TodoUpdateRequest,
+        achievement: Boolean,
+        memberDetails: MemberDetails?
+    ): TodoResponse {
+
+        memberDetails ?: throw UnAuthorizedException()
+
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+
+        if (memberDetails.id != todo.memberId) throw UnAuthorizedException()
+
+        if (todo.achievement) throw IllegalStateException("Already achievement is true")
+
+        if (achievement) todo.achievement = true
+        else {
+            checkRequest(request.title, request.content)
+
+            todo.title = request.title
+            todo.content = request.content
+        }
+
+        todoRepository.save(todo)
+
+        return todo.toResponse(memberRepository.findByIdOne(todo.memberId))
     }
 
 </div>
 </details>
 
 + 수정하기는 TodoUpdateRequest와 achievement를 파라미터로 받습니다.
-+ TodoUpdateRequest는 제목, 내용, 작성자를 수정할 수 있습니다.
++ TodoUpdateRequest는 제목, 내용을 수정할 수 있습니다.
 + Achievement는 Todo를 달성했는지 여부입니다. 기본 값은 false입니다.
-+ id를 지정하면 Todo가 있는지 확인 후 없으면 에러메시지를 반환합니다.
++ id를 지정하면 Todo가 있는지 확인 후 없으면 에러 메시지를 반환합니다.
++ 로그인 한 사용자가 게시글 작성자와 다르다면 에러 메시지를 반환합니다.
 + Todo의 achievement가 true라면 Todo 내용을 수정하지 못합니다.
 + 파라미터 achievement가 true이면 Todo 달성여부를 true로 변경합니다.
 + 파라미터 achievement가 false이면 Todo의 제목, 내용, 작성자를 수정합니다. 
+
 
 --------------------------------------------
 
@@ -514,17 +534,14 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoController </summary>
 <div markdown="1">
 
-    @RequestMapping("/todos")
-    @RestController
-    class TodoController (private val todoService : TodoService) {
-        
-        @DeleteMapping("/{id}")
-        fun deleteCardById(@PathVariable("id") id : Long) : ResponseEntity<Unit> {
-            return ResponseEntity
-                .status(HttpStatus.OK)
-                .body(todoService.deleteTodoById(id))
-        }
-
+    @DeleteMapping("/{id}")
+    fun deleteCardById(
+        @AuthenticationPrincipal member: MemberDetails?,
+        @PathVariable("id") id: Long,
+    ): ResponseEntity<Unit> {
+        return ResponseEntity
+            .status(HttpStatus.OK)
+            .body(todoService.deleteTodoById(id, member))
     }
 
 </div>
@@ -534,23 +551,26 @@ Todo에서는 단건 생성, id로 단건 조회, 전체 조회, 단건 수정, 
 <summary> TodoService </summary>
 <div markdown="1">
 
-    @Service
-    class TodoServiceImpl(
-        private val todoRepository : TodoRepository,
-        private val commentRepository : CommentRepository
-    ) : TodoService {
-    
-        @Transactional
-        override fun deleteTodoById(id: Long) {
-    
-            todoRepository.delete(todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo",id))
-    
-        }   
-    
+    @Transactional
+    @PreAuthorize("hasRole('USER')")
+    override fun deleteTodoById(id: Long, memberDetails: MemberDetails?) {
+
+        memberDetails ?: throw UnAuthorizedException()
+
+        val todo: Todo = todoRepository.findByIdOrNull(id) ?: throw ModelNotFoundException("todo", id)
+        if (todo.memberId != memberDetails.id) throw UnAuthorizedException()
+        todoRepository.delete(todo)
+
+    }
+
+    fun checkRequest(title: String, content: String) {
+        if (title.isEmpty() || title.length > 200) throw IllegalArgumentException("Invalid title that is empty or long")
+        if (content.isEmpty() || content.length > 1000) throw IllegalArgumentException("Invalid content that is empty or long")
     }
 
 </div>
 </details>
 
 + 삭제할 Todo의 id를 입력하면 삭제를 시도합니다.
++ 로그인 한 사용자가 게시글 작성자와 다르면 에러 메시지를 반환합니다.
 + 만약 해당 id의 Todo가 없으면 에러 메시지를 반환합니다.
